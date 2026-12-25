@@ -721,7 +721,9 @@ def list_payload(raw_path: str, *, offset: int, limit: int, sort: str, order: st
         it.update({
             "thumb": _url_for("thumb", Path(it["path"]), mtime_ns),
             "preview": _url_for("preview", Path(it["path"]), mtime_ns),
+            "render": _url_for("render", Path(it["path"]), mtime_ns),
             "original": _url_for("original", Path(it["path"]), mtime_ns),
+            "direct_view": it["ext"] in imglib.DIRECT_VIEW_EXTS,
         })
         items.append(it)
 
@@ -742,13 +744,14 @@ def _cache_path(kind: str, src: Path, extra: str) -> tuple[Path, str]:
     st = src.stat()
     raw_key = f"{VERSION}|{kind}|{src}|{st.st_mtime_ns}|{st.st_size}|{extra}"
     key = hashlib.sha1(raw_key.encode("utf-8")).hexdigest()
-    sub = "thumbs" if kind == "thumb" else "previews"
+    sub = {"thumb": "thumbs", "preview": "previews", "full": "renders"}.get(kind, "previews")
     return CACHE_DIR / sub / key[:2] / f"{key}.jpg", key
 
 
 def get_cached_image(kind: str, src: Path, max_side: int) -> tuple[Path, str]:
     global _PRUNE_COUNTER
-    dst, key = _cache_path(kind, src, str(max_side))
+    extra = "full" if kind == "full" else str(max_side)
+    dst, key = _cache_path(kind, src, extra)
     if dst.is_file() and dst.stat().st_size > 0:
         return dst, key
     with _DECODE_SEM:
@@ -759,6 +762,8 @@ def get_cached_image(kind: str, src: Path, max_side: int) -> tuple[Path, str]:
         try:
             if kind == "thumb":
                 imglib.generate_thumb(src, work, resolve_rawtool() or None, max_side)
+            elif kind == "full":
+                imglib.generate_full_render(src, work, resolve_rawtool() or None)
             else:
                 imglib.generate_preview(src, work, resolve_rawtool() or None, max_side)
             os.replace(work, dst)
@@ -787,7 +792,9 @@ def get_metadata_cached(src: Path) -> dict[str, Any]:
     meta = imglib.read_metadata(src, resolve_rawtool() or None)
     meta["thumb"] = _url_for("thumb", src, st.st_mtime_ns)
     meta["preview"] = _url_for("preview", src, st.st_mtime_ns)
+    meta["render"] = _url_for("render", src, st.st_mtime_ns)
     meta["original"] = _url_for("original", src, st.st_mtime_ns)
+    meta["direct_view"] = imglib.file_ext(src) in imglib.DIRECT_VIEW_EXTS
     meta["animated"] = imglib.file_ext(src) in ("gif", "webp")
     meta["can_decode_direct"] = imglib.file_ext(src) in ("gif",)
     with _META_LOCK:
@@ -1157,6 +1164,28 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._send_file(dst, "image/jpeg", cache_control="private, max-age=86400", extra_headers={"ETag": etag})
                 return
+            if path == "/api/render":
+                if method == "POST":
+                    self.send_error_json(405, "Method Not Allowed")
+                    return
+                raw = (qs.get("path") or [""])[0]
+                src = resolve_image(raw)
+                try:
+                    dst, key = get_cached_image("full", src, 0)
+                except Exception as exc:
+                    LOG.warning("全分辨率渲染失败：path=%s err=%s", src, exc)
+                    self.send_error_json(500, f"生成全分辨率原图失败：{exc}")
+                    return
+                etag = f'"{key}"'
+                inm = (self.headers.get("If-None-Match") or "").strip()
+                if inm == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self._send_file(dst, "image/jpeg", cache_control="private, max-age=86400", extra_headers={"ETag": etag})
+                return
             if path == "/api/original":
                 raw = (qs.get("path") or [""])[0]
                 src = resolve_image(raw)
@@ -1291,7 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
     global DATA_DIR, CONFIG_FILE, CACHE_DIR
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    for sub in ("thumbs", "previews", "tmp"):
+    for sub in ("thumbs", "previews", "renders", "tmp"):
         (CACHE_DIR / sub).mkdir(parents=True, exist_ok=True)
 
     token = resolve_token(args.token or None)

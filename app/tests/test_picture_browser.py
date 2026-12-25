@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import shutil
@@ -239,6 +240,82 @@ class ImglibTests(unittest.TestCase):
             core = t.convert("RGB").getpixel((t.width // 2, t.height // 2))
             self.assertGreater(min(core), 220)
 
+    def test_full_render_keeps_original_dimensions(self):
+        from PIL import Image
+        src = self.tmp / "full_resolution.tiff"
+        Image.new("RGB", (3400, 1200), (35, 110, 185)).save(src)
+        dst = self.tmp / "full_resolution.jpg"
+        w, h = self.imglib.generate_full_render(src, dst)
+        self.assertEqual((w, h), (3400, 1200))
+        with Image.open(dst) as out:
+            self.assertEqual(out.format, "JPEG")
+            self.assertEqual(out.size, (3400, 1200))
+            self.assertEqual(out.mode, "RGB")
+        # 内嵌预览是否达到全尺寸的判断（防止把小预览当原图）
+        self.assertTrue(self.imglib._raw_thumb_is_full({
+            "thumb_ok": True, "thumb_format": "jpeg", "thumb_width": 5568, "thumb_height": 3712,
+            "width": 6048, "height": 4024,
+        }))
+        self.assertFalse(self.imglib._raw_thumb_is_full({
+            "thumb_ok": True, "thumb_format": "jpeg", "thumb_width": 1616, "thumb_height": 1080,
+            "width": 6048, "height": 4024,
+        }))
+        self.assertFalse(self.imglib._raw_thumb_is_full({
+            "thumb_ok": True, "thumb_format": "bitmap", "thumb_width": 6048, "thumb_height": 4024,
+            "width": 6048, "height": 4024,
+        }))
+
+    def test_raw_full_render_bench(self):
+        """用模拟 rawtool 验证：全尺寸内嵌 JPEG 优先直接使用，小内嵌图回退 LibRaw full 解码。"""
+        from PIL import Image
+        fake_dir = self.tmp / "fake_raw"
+        fake_dir.mkdir(exist_ok=True)
+        tool = fake_dir / "rawtool"
+        log = fake_dir / "calls.log"
+        Image.new("RGB", (300, 200), (40, 90, 160)).save(fake_dir / "embedded.jpg")
+        tool.write_text(f"""#!/usr/bin/env python3
+import json, shutil, sys
+from pathlib import Path
+base = Path(__file__).resolve().parent
+Path(base / "calls.log").open("a").write(" ".join(sys.argv[1:]) + "\\n")
+cmd = sys.argv[1]
+if cmd == "probe":
+    src = Path(sys.argv[2])
+    full = "fullcase" in src.name
+    tw, th = (300, 200) if full else (100, 60)
+    print(json.dumps({{"ok": True, "flip": 0, "width": 300, "height": 200, "thumb_ok": True,
+                      "thumb_format": "jpeg", "thumb_width": tw, "thumb_height": th}}))
+elif cmd == "thumb":
+    shutil.copyfile(str(base / "embedded.jpg"), sys.argv[3])
+elif cmd == "render":
+    w, h = (300, 200)
+    Path(sys.argv[3]).write_bytes(b"P6\\n%d %d\\n255\\n" % (w, h) + bytes([30, 120, 210]) * (w * h))
+""", encoding="utf-8")
+        tool.chmod(0o755)
+        src_full = fake_dir / "fullcase.nef"; src_full.write_bytes(b"fake raw")
+        src_small = fake_dir / "smallcase.nef"; src_small.write_bytes(b"fake raw")
+
+        dst1 = fake_dir / "full1.jpg"
+        w1, h1 = self.imglib.generate_full_render(src_full, dst1, str(tool))
+        self.assertEqual((w1, h1), (300, 200))
+        calls1 = log.read_text(encoding="utf-8")
+        self.assertIn("probe", calls1)
+        self.assertIn("thumb", calls1)
+        self.assertNotIn("render", calls1)
+        with Image.open(dst1) as im:
+            self.assertEqual(im.size, (300, 200))
+
+        log.write_text("", encoding="utf-8")
+        dst2 = fake_dir / "full2.jpg"
+        w2, h2 = self.imglib.generate_full_render(src_small, dst2, str(tool))
+        self.assertEqual((w2, h2), (300, 200))
+        calls2 = log.read_text(encoding="utf-8")
+        self.assertIn("render", calls2)
+        self.assertIn("full", calls2)
+        with Image.open(dst2) as im:
+            self.assertEqual(im.format, "JPEG")
+            self.assertEqual(im.size, (300, 200))
+
     def test_format_helpers(self):
         im = self.imglib
         self.assertEqual(im._format_shutter(1 / 250), "1/250 s")
@@ -289,6 +366,13 @@ class ImglibTests(unittest.TestCase):
                     with Image.open(out / f"{src.stem}.preview.jpg") as t:
                         self.assertEqual(t.format, "JPEG")
                         self.assertGreater(t.width, 100)
+                    full_path = out / f"{src.stem}.full.jpg"
+                    fw, fh = self.imglib.generate_full_render(src, full_path, self.rawtool)
+                    self.assertGreaterEqual(max(fw, fh), max(pw, ph))
+                    with Image.open(full_path) as t:
+                        self.assertEqual(t.format, "JPEG")
+                        self.assertEqual(t.size, (fw, fh))
+                        self.assertGreater(min(fw, fh), 1000)
 
     def test_missing_rawtool_raises_clear_error(self):
         raw_dir = Path(os.environ.get("PICTURE_BROWSER_TEST_RAW_DIR") or "/tmp/rawsamples")
@@ -603,6 +687,47 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(rprev.startswith(b"\xff\xd8\xff"))
 
+    def test_05b_full_resolution_render_endpoint(self):
+        from PIL import Image
+        src = self.photos / "fullrender_sample.tif"
+        Image.new("RGB", (3400, 1200), (45, 125, 195)).save(src)
+        self.addCleanup(lambda: src.unlink(missing_ok=True))
+        status, _, data = _api_json(self.port, "/api/list?path=" + urllib.parse.quote(str(self.photos)) + "&q=fullrender_sample")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["items"]), 1)
+        item = data["items"][0]
+        self.assertFalse(item["direct_view"])
+        self.assertIn("render", item)
+        # 元数据里也应提供 render/direct_view，且 TIFF 不走浏览器直读
+        status, _, meta = _api_json(self.port, "/api/info?path=" + urllib.parse.quote(str(src)))
+        self.assertEqual(status, 200)
+        self.assertFalse(meta["direct_view"])
+        self.assertIn("render", meta)
+        # 全分辨率渲染：尺寸保持原图 3400x1200（不能像预览一样被限制到 3200）
+        status, headers, body = _api_get(self.port, "/" + item["render"])
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/jpeg")
+        self.assertTrue(body.startswith(b"\xff\xd8\xff"))
+        self.assertIn("ETag", headers)
+        with Image.open(io.BytesIO(body)) as im:
+            self.assertEqual(im.format, "JPEG")
+            self.assertEqual(im.size, (3400, 1200))
+        # 缓存命中与 ETag 304
+        self.assertTrue(any(p.is_file() for p in (self.data / "cache" / "renders").rglob("*.jpg")))
+        status, headers304, body304 = _api_get(self.port, "/" + item["render"], headers={"If-None-Match": headers["ETag"]})
+        self.assertEqual(status, 304)
+        self.assertEqual(body304, b"")
+        # JPG 等浏览器可直接解码的格式标记为 direct_view
+        status, _, data = _api_json(self.port, "/api/list?path=" + urllib.parse.quote(str(self.photos)) + "&q=alpha")
+        self.assertTrue(data["items"][0]["direct_view"])
+        if self.raw:
+            status, headers, rbody = _api_get(self.port, "/api/render?path=" + urllib.parse.quote(str(self.raw)))
+            self.assertEqual(status, 200, headers.get("Content-Type"))
+            self.assertTrue(rbody.startswith(b"\xff\xd8\xff"))
+            with Image.open(io.BytesIO(rbody)) as rim:
+                self.assertEqual(rim.format, "JPEG")
+                self.assertGreater(min(rim.size), 1000)
+
     def test_06_settings_validation_and_cache_clear(self):
         # 先访问缩略图产生缓存
         status, _, data = _api_json(self.port, "/api/list?path=" + urllib.parse.quote(str(self.photos)) + "&q=beta")
@@ -644,6 +769,7 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(cleared["ok"])
         self.assertGreater(cleared["removed"], 0)
         self.assertFalse(any(p.is_file() for p in (self.data / "cache" / "thumbs").rglob("*.jpg")))
+        self.assertFalse(any(p.is_file() for p in (self.data / "cache" / "renders").rglob("*.jpg")))
         # 恢复默认设置，避免影响后续测试
         body = json.dumps({"libraries": [str(self.photos)], "default_sort": "mtime", "default_order": "desc"}).encode()
         status, _, _ = _api_json(self.port, "/api/settings", method="POST", body=body, headers={"Content-Type": "application/json"})

@@ -43,6 +43,11 @@
       showSeq: 0,
       naturalW: 0,
       naturalH: 0,
+      fullSeq: 0,
+      fullLoading: false,
+      fullLoaded: false,
+      fullUrl: '',
+      fullController: null,
     },
   };
 
@@ -663,9 +668,12 @@
     state.lightbox.index = -1;
     state.lightbox.showSeq++;
     state.lightbox.infoSeq++;
+    releaseFullRender();
     $('lightbox').classList.add('hidden');
     $('lbImage').removeAttribute('src');
     $('lbImage').classList.remove('ready');
+    $('lbImage').dataset.full = '';
+    $('lbImage').dataset.fallback = '';
     $('lbError').classList.add('hidden');
     $('lbSpinner').classList.add('hidden');
     document.body.style.overflow = '';
@@ -677,8 +685,19 @@
   // 浏览器可直接解码的原图格式：查看器直接加载原始文件，不做二次压缩/缩放。
   const DIRECT_VIEW_EXTS = new Set(['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'webp', 'gif', 'bmp', 'dib', 'ico', 'avif']);
 
+  function isDirectView(item) {
+    if (!item) return false;
+    return typeof item.direct_view === 'boolean' ? item.direct_view : DIRECT_VIEW_EXTS.has(item.ext);
+  }
+
   function viewerSource(item, preferOriginal = true) {
-    return preferOriginal && DIRECT_VIEW_EXTS.has(item.ext) ? item.original : item.preview;
+    return preferOriginal && isDirectView(item) ? item.original : item.preview;
+  }
+
+  function renderSource(item) {
+    if (!item) return '';
+    if (item.render) return item.render;
+    return 'api/render?path=' + encodeURIComponent(item.path);
   }
 
   function isCompactView() {
@@ -702,15 +721,129 @@
     if (stage) stage.classList.remove('dragging');
   }
 
-  function openOriginalInNewTab(item) {
+  function releaseFullRender() {
+    const lb = state.lightbox;
+    lb.fullSeq++;
+    lb.fullLoading = false;
+    lb.fullLoaded = false;
+    if (lb.fullController) {
+      try { lb.fullController.abort(); } catch (_) { /* ignore */ }
+      lb.fullController = null;
+    }
+    if (lb.fullUrl) {
+      try { URL.revokeObjectURL(lb.fullUrl); } catch (_) { /* ignore */ }
+      lb.fullUrl = '';
+    }
+  }
+
+  function setRenderButtonState(mode) {
+    const btn = $('lbOriginalBtn');
+    const label = btn.querySelector('span');
+    btn.classList.remove('hidden', 'loading', 'active');
+    btn.disabled = false;
+    if (mode === 'hidden') {
+      btn.classList.add('hidden');
+      return;
+    }
+    if (mode === 'loading') {
+      btn.classList.add('loading');
+      btn.disabled = true;
+      label.textContent = '加载原图…';
+      btn.title = '正在生成全分辨率原图，请稍候…';
+    } else if (mode === 'loaded') {
+      btn.classList.add('active');
+      label.textContent = '原图已显示';
+      btn.title = '当前已显示全分辨率原图';
+    } else if (mode === 'error') {
+      label.textContent = '重试原图';
+      btn.title = '上次加载失败，点击重试全分辨率原图';
+    } else {
+      label.textContent = '查看原图';
+      btn.title = '在当前页面加载全分辨率原图（不会下载原文件）';
+    }
+  }
+
+  function downloadOriginal(item) {
     if (!item) return;
     const a = document.createElement('a');
-    a.href = item.original;
-    a.target = '_blank';
-    a.rel = 'noopener';
+    a.href = item.original + (item.original.includes('?') ? '&' : '?') + 'download=1';
+    a.download = item.name;
     document.body.appendChild(a);
     a.click();
     a.remove();
+  }
+
+  // 拉取服务端生成的全分辨率 JPEG，在当前查看器内替换预览图（不会触发下载，也不依赖浏览器解码 RAW/HEIC/TIFF）。
+  async function loadFullRender(item, seq) {
+    const lb = state.lightbox;
+    if (!item || !lb.open || seq !== lb.showSeq || currentItem() !== item) return;
+    if (lb.fullLoaded) {
+      setRenderButtonState('loaded');
+      return;
+    }
+    if (lb.fullLoading) return;
+    lb.fullLoading = true;
+    const fullToken = ++lb.fullSeq;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    lb.fullController = controller;
+    setRenderButtonState('loading');
+    try {
+      const res = await fetch(renderSource(item), controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' });
+      if (!res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        let msg = `HTTP ${res.status}`;
+        try {
+          if (ct.includes('json')) {
+            const data = await res.json();
+            if (data && data.error) msg = data.error;
+          } else {
+            const text = (await res.text()).trim();
+            if (text) msg = text.slice(0, 200);
+          }
+        } catch (_) { /* ignore */ }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      if (fullToken !== lb.fullSeq || seq !== lb.showSeq || currentItem() !== item || !lb.open) return;
+      const objUrl = URL.createObjectURL(blob);
+      const pre = new Image();
+      await new Promise((resolve, reject) => {
+        pre.onload = () => resolve();
+        pre.onerror = () => reject(new Error('全分辨率图片解码失败'));
+        pre.src = objUrl;
+      });
+      if (fullToken !== lb.fullSeq || seq !== lb.showSeq || currentItem() !== item || !lb.open) {
+        try { URL.revokeObjectURL(objUrl); } catch (_) { /* ignore */ }
+        return;
+      }
+      const oldUrl = lb.fullUrl;
+      lb.fullUrl = objUrl;
+      lb.fullLoaded = true;
+      lb.fullLoading = false;
+      lb.fullController = null;
+      const img = $('lbImage');
+      img.dataset.full = '1';
+      img.dataset.fallback = '';
+      img.classList.add('ready');
+      $('lbError').classList.add('hidden');
+      $('lbFallbackBtn').classList.add('hidden');
+      $('lbSpinner').classList.add('hidden');
+      lb.naturalW = pre.naturalWidth;
+      lb.naturalH = pre.naturalHeight;
+      img.src = objUrl;
+      if (oldUrl) {
+        try { URL.revokeObjectURL(oldUrl); } catch (_) { /* ignore */ }
+      }
+      setRenderButtonState('loaded');
+    } catch (err) {
+      if (fullToken !== lb.fullSeq || seq !== lb.showSeq || currentItem() !== item) return;
+      if (err && err.name === 'AbortError') return;
+      lb.fullLoading = false;
+      lb.fullController = null;
+      setRenderButtonState('error');
+      showToast(`全分辨率原图加载失败：${(err && err.message) || '未知错误'}`, true);
+      if (!$('lbError').classList.contains('hidden')) $('lbFallbackBtn').classList.remove('hidden');
+    }
   }
 
   function resetZoom() {
@@ -743,6 +876,7 @@
     const item = currentItem();
     if (!item) return;
     const lb = state.lightbox;
+    releaseFullRender();
     const seq = ++lb.showSeq;
     lb.infoSeq++;
     $('lbName').textContent = item.name;
@@ -755,23 +889,35 @@
     const img = $('lbImage');
     img.classList.remove('ready');
     img.removeAttribute('src');
+    img.dataset.fallback = '';
+    img.dataset.full = '';
     $('lbSpinner').classList.remove('hidden');
 
-    // 浏览器可直接查看的格式（JPG/PNG/WebP/GIF 等）直接加载原图；RAW/HEIC/TIFF 等显示服务端高质量预览。
-    const preferOriginal = DIRECT_VIEW_EXTS.has(item.ext);
-    img.dataset.fallback = '';
-    img.src = viewerSource(item, preferOriginal);
+    // 浏览器可直接解码的格式（JPG/PNG/WebP 等）直接显示原图；RAW/HEIC/TIFF 等先显示预览，再自动升级为全分辨率渲染。
+    const direct = isDirectView(item);
+    setRenderButtonState(direct ? 'hidden' : 'preview');
+    $('lbFallbackBtn').textContent = direct ? '下载原文件' : '重试加载全分辨率原图';
     img.onload = () => {
       if (seq !== lb.showSeq) return;
       $('lbSpinner').classList.add('hidden');
       img.classList.add('ready');
       lb.naturalW = img.naturalWidth;
       lb.naturalH = img.naturalHeight;
+      if (img.dataset.full === '1') {
+        setRenderButtonState('loaded');
+        return;
+      }
+      const originalFailed = direct && img.dataset.fallback === '1';
+      if (direct && !originalFailed) return;
+      // 非直读格式，或直读原图在此 WebView 中无法解码：显示「查看原图」并自动加载全分辨率渲染。
+      setRenderButtonState('preview');
+      $('lbFallbackBtn').textContent = '重试加载全分辨率原图';
+      if (!(navigator.connection && navigator.connection.saveData)) loadFullRender(item, seq);
     };
     img.onerror = () => {
-      if (seq !== lb.showSeq) return;
-      if (preferOriginal && img.dataset.fallback !== '1') {
-        // 原图因体积过大或编码异常加载失败时，自动退回高质量预览。
+      if (seq !== lb.showSeq || img.dataset.full === '1') return;
+      if (direct && img.dataset.fallback !== '1') {
+        // 原图因体积过大或编码异常加载失败时，自动退回高质量预览，并改由服务端渲染原图。
         img.dataset.fallback = '1';
         img.src = item.preview;
         return;
@@ -779,11 +925,13 @@
       $('lbSpinner').classList.add('hidden');
       img.classList.remove('ready');
       $('lbErrorText').textContent = item.kind === 'raw'
-        ? 'RAW 预览生成失败，可能文件已损坏，或当前设备内存不足。'
+        ? 'RAW 预览生成失败，可能文件已损坏，或当前设备内存不足。可尝试重新加载全分辨率原图。'
         : '文件可能已损坏、格式不受支持，或应用没有读取权限。';
       $('lbError').classList.remove('hidden');
       $('lbFallbackBtn').classList.remove('hidden');
+      if (!direct) setRenderButtonState('error');
     };
+    img.src = viewerSource(item, direct);
 
     if (lb.infoOpen) loadLightboxInfo(item);
     preloadNeighbors(lb.index);
@@ -993,7 +1141,7 @@
       row.append(el('span', 'cap-dot' + (ok ? '' : ' bad')), el('b', '', title), el('span', '', `· ${desc}`));
       capBox.appendChild(row);
     }
-    $('cacheStatus').textContent = '缩略图和预览自动缓存，超过 2GB 时会自动清理较旧文件。';
+    $('cacheStatus').textContent = '缩略图、预览和全分辨率原图自动缓存，超过 2GB 时会自动清理较旧文件。';
   }
 
   function addLibraryFromInput() {
@@ -1212,18 +1360,22 @@
     $('lbNext').addEventListener('click', goNext);
     $('lbInfoBtn').addEventListener('click', toggleLightboxInfo);
     $('lbInfoClose').addEventListener('click', toggleLightboxInfo);
-    $('lbOriginalBtn').addEventListener('click', () => openOriginalInNewTab(currentItem()));
-    $('lbDownloadBtn').addEventListener('click', () => {
+    $('lbOriginalBtn').addEventListener('click', () => {
       const item = currentItem();
       if (!item) return;
-      const a = document.createElement('a');
-      a.href = item.original + (item.original.includes('?') ? '&' : '?') + 'download=1';
-      a.download = item.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      if (state.lightbox.fullLoaded) {
+        showToast('当前已是全分辨率原图');
+        return;
+      }
+      loadFullRender(item, state.lightbox.showSeq);
     });
-    $('lbFallbackBtn').addEventListener('click', () => openOriginalInNewTab(currentItem()));
+    $('lbDownloadBtn').addEventListener('click', () => downloadOriginal(currentItem()));
+    $('lbFallbackBtn').addEventListener('click', () => {
+      const item = currentItem();
+      if (!item) return;
+      if (isDirectView(item)) downloadOriginal(item);
+      else loadFullRender(item, state.lightbox.showSeq);
+    });
     $('zoomIn').addEventListener('click', () => setZoom(state.lightbox.scale * 1.25));
     $('zoomOut').addEventListener('click', () => setZoom(state.lightbox.scale / 1.25));
     $('zoomReset').addEventListener('click', resetZoom);

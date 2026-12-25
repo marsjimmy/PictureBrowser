@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 
 STANDARD_EXTS = {
     "jpg", "jpeg", "jpe", "jfif",
@@ -34,6 +34,13 @@ RAW_EXTS = {
     "x3f", "gpr", "cap", "bay", "rwz",
 }
 ALL_EXTS = STANDARD_EXTS | RAW_EXTS
+# 浏览器/飞牛 WebView 可以直接解码并显示原始文件的格式；其余格式由服务端渲染全分辨率 JPEG。
+DIRECT_VIEW_EXTS = {
+    "jpg", "jpeg", "jpe", "jfif",
+    "png", "webp", "gif", "bmp", "dib", "ico", "avif",
+}
+FULL_RENDER_MAX_SIDE = 12000
+FULL_RENDER_QUALITY = 95
 
 MIME_TYPES = {
     "jpg": "image/jpeg", "jpeg": "image/jpeg", "jpe": "image/jpeg", "jfif": "image/jpeg",
@@ -140,6 +147,31 @@ def _save_resized_jpeg(img: "Image.Image", dst: Path, max_side: int, quality: in
     tmp = _atomic_output_path(dst)
     try:
         rgb.save(tmp, format="JPEG", quality=int(quality), optimize=False, progressive=True)
+        os.replace(tmp, dst)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    return rgb.size
+
+
+def _save_full_jpeg(img: "Image.Image", dst: Path, max_side: int, quality: int) -> tuple[int, int]:
+    """输出全分辨率高质量 JPEG：不主动缩小（仅在超过安全上限时等比限制），关闭色度抽样。"""
+    rgb = _composite_to_rgb(img)
+    max_side = max(64, int(max_side))
+    if max(rgb.size) > max_side:
+        rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    tmp = _atomic_output_path(dst)
+    try:
+        rgb.save(
+            tmp,
+            format="JPEG",
+            quality=int(quality),
+            subsampling=0,
+            optimize=False,
+            progressive=True,
+        )
         os.replace(tmp, dst)
     finally:
         try:
@@ -270,6 +302,77 @@ def make_raw_preview(src: Path, dst: Path, rawtool: str, max_side: int = 3200, q
         raise
 
 
+def _raw_thumb_is_full(info: dict[str, Any]) -> bool:
+    """判断相机内嵌 JPEG 是否接近传感器全尺寸（至少 90%），避免把小预览当原图。"""
+    if not info.get("thumb_ok") or info.get("thumb_format") != "jpeg":
+        return False
+    try:
+        tw, th = int(info.get("thumb_width") or 0), int(info.get("thumb_height") or 0)
+        w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    if min(tw, th, w, h) <= 0:
+        return False
+    return min(tw, th) >= min(w, h) * 0.9 and max(tw, th) >= max(w, h) * 0.9
+
+
+def make_raw_full(src: Path, dst: Path, rawtool: str, quality: int = FULL_RENDER_QUALITY) -> tuple[int, int]:
+    """RAW 全分辨率渲染：优先提取内嵌全尺寸 JPEG，否则调用 LibRaw 全尺寸解码。"""
+    info = raw_probe(rawtool, src)
+    flip = int(info.get("flip") or 0)
+    # 1) 相机内嵌全尺寸 JPEG：速度快、色彩与相机直出一致，不缩放。
+    if _raw_thumb_is_full(info):
+        work = _atomic_output_path(dst.parent / ".rawfull.bin")
+        try:
+            proc = _run_rawtool(rawtool, ["thumb", str(src), str(work)], timeout=60)
+            if proc.returncode == 0:
+                with Image.open(work) as im:
+                    im.load()
+                    im = _apply_raw_flip(im, flip)
+                    return _save_full_jpeg(im, dst, FULL_RENDER_MAX_SIDE, quality)
+        except Exception:
+            # 内嵌预览损坏时继续走完整 RAW 解码
+            pass
+        finally:
+            try:
+                work.unlink()
+            except OSError:
+                pass
+
+    # 2) LibRaw 全尺寸解码（half=full，不再半尺寸）；耗时较长，结果会落盘缓存。
+    work = _atomic_output_path(dst.parent / ".rawfullrender.ppm")
+    try:
+        proc = _run_rawtool(rawtool, ["render", str(src), str(work), "full"], timeout=300)
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip() or f"rawtool exit {proc.returncode}"
+            raise RuntimeError(f"RAW 全尺寸解码失败：{detail}")
+        with Image.open(work) as im:
+            im.load()
+            return _save_full_jpeg(im, dst, FULL_RENDER_MAX_SIDE, quality)
+    finally:
+        try:
+            work.unlink()
+        except OSError:
+            pass
+
+
+def make_pillow_full(src: Path, dst: Path, quality: int = FULL_RENDER_QUALITY) -> tuple[int, int]:
+    """HEIC / TIFF / PSD 等格式全尺寸解码并转成高质量 JPEG。"""
+    if not PIL_AVAILABLE:
+        raise RuntimeError(f"Pillow 不可用：{PIL_ERROR}")
+    with Image.open(src) as im:
+        try:
+            im.seek(0)
+        except Exception:
+            pass
+        try:
+            im = ImageOps.exif_transpose(im)
+        except Exception:
+            pass
+        im.load()
+        return _save_full_jpeg(im, dst, FULL_RENDER_MAX_SIDE, quality)
+
+
 def make_pillow_image(src: Path, dst: Path, max_side: int, quality: int, thumb: bool) -> tuple[int, int]:
     if not PIL_AVAILABLE:
         raise RuntimeError(f"Pillow 不可用：{PIL_ERROR}")
@@ -312,6 +415,15 @@ def generate_preview(src: Path, dst: Path, rawtool: str | None = None, max_side:
         w, h, _ = make_raw_preview(src, dst, rawtool, max_side, 88)
         return w, h
     return make_pillow_image(src, dst, max_side, 88, False)
+
+
+def generate_full_render(src: Path, dst: Path, rawtool: str | None = None) -> tuple[int, int]:
+    """按需生成全分辨率 JPEG，供浏览器无法直接解码的格式（RAW/HEIC/TIFF/PSD 等）查看原图。"""
+    if is_raw_name(src):
+        if not rawtool:
+            raise RuntimeError("RAW 解码组件缺失")
+        return make_raw_full(src, dst, rawtool, FULL_RENDER_QUALITY)
+    return make_pillow_full(src, dst, FULL_RENDER_QUALITY)
 
 
 def _format_shutter(value: Any) -> str:
@@ -508,7 +620,7 @@ def cache_clear(cache_dir: Path) -> dict[str, int]:
     freed = 0
     if not cache_dir.exists():
         return {"removed": 0, "freed": 0}
-    for sub in ("thumbs", "previews", "tmp"):
+    for sub in ("thumbs", "previews", "renders", "tmp"):
         target = cache_dir / sub
         if target.is_dir():
             for p in target.rglob("*"):
@@ -533,7 +645,7 @@ def cache_prune(cache_dir: Path, max_bytes: int = 2 * 1024 * 1024 * 1024) -> int
     """缓存超过上限时按最近访问时间清理最旧文件，返回删除数量。"""
     files: list[tuple[float, int, Path]] = []
     total = 0
-    for sub in ("thumbs", "previews"):
+    for sub in ("thumbs", "previews", "renders"):
         target = cache_dir / sub
         if not target.is_dir():
             continue

@@ -296,6 +296,8 @@ option { background: #151d2b; color: var(--text); }
   padding: 7px 10px; border-radius: 9px; font-size: 12.5px;
 }
 .lb-btn:hover { background: rgba(255, 255, 255, .07); color: var(--text); }
+.lb-btn.loading:disabled { opacity: .72; }
+.lb-btn.active { color: var(--accent); }
 .lb-btn.close:hover { background: rgba(255, 107, 122, .16); color: #ff9aa5; }
 .lb-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .lb-stage {
