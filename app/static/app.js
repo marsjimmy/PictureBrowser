@@ -671,6 +671,7 @@
     document.body.style.overflow = '';
     // 释放当前图片，避免大图占用内存
     $('lbImage').style.transform = '';
+    resetStageGesture();
   }
 
   // 浏览器可直接解码的原图格式：查看器直接加载原始文件，不做二次压缩/缩放。
@@ -678,6 +679,27 @@
 
   function viewerSource(item, preferOriginal = true) {
     return preferOriginal && DIRECT_VIEW_EXTS.has(item.ext) ? item.original : item.preview;
+  }
+
+  function isCompactView() {
+    return window.matchMedia('(max-width: 900px), (max-width: 1100px) and (pointer: coarse)').matches;
+  }
+
+  // 触屏手势状态（单指拖动/滑动切换、双指缩放、双击放大）
+  const stagePointers = new Map();
+  let stageGesture = null;
+  let lastTouchTs = 0;
+  let lastTapTs = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+
+  function resetStageGesture() {
+    stagePointers.clear();
+    stageGesture = null;
+    const lb = state.lightbox;
+    lb.dragging = false;
+    const stage = $('lbStage');
+    if (stage) stage.classList.remove('dragging');
   }
 
   function openOriginalInNewTab(item) {
@@ -775,6 +797,8 @@
   }
 
   function preloadNeighbors(index) {
+    // 手机/平板上的原图往往很大，不预加载相邻图片，节省流量和内存
+    if (isCompactView() || (navigator.connection && navigator.connection.saveData)) return;
     for (const delta of [-1, 1]) {
       const item = state.items[index + delta];
       if (!item) continue;
@@ -1110,6 +1134,8 @@
   function bindEvents() {
     $('sidebarToggle').addEventListener('click', openSidebar);
     $('sidebarMask').addEventListener('click', closeSidebar);
+    const sidebarCloseBtn = $('sidebarCloseBtn');
+    if (sidebarCloseBtn) sidebarCloseBtn.addEventListener('click', closeSidebar);
     $('refreshBtn').addEventListener('click', async () => {
       try {
         const prevPath = state.currentPath;
@@ -1211,37 +1237,181 @@
     }, { passive: false });
     stage.addEventListener('dblclick', (ev) => {
       if (ev.target !== $('lbImage')) return;
+      if (Date.now() - lastTouchTs < 700) return; // 触屏双击由 pointer 手势处理，避免触发两次
       setZoom(state.lightbox.scale > 1.01 ? 1 : 2.2);
     });
+
     stage.addEventListener('pointerdown', (ev) => {
       const lb = state.lightbox;
-      if (!lb.open || lb.scale <= 1.001 || ev.button !== 0) return;
-      if (ev.target !== $('lbImage')) return;
-      lb.dragging = true;
-      lb.dragStartX = ev.clientX - lb.tx;
-      lb.dragStartY = ev.clientY - lb.ty;
-      stage.classList.add('dragging');
+      if (!lb.open) return;
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (ev.pointerType === 'touch') lastTouchTs = Date.now();
+      stagePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       try { stage.setPointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+
+      if (stagePointers.size === 2) {
+        const pts = [...stagePointers.values()];
+        const rect = stage.getBoundingClientRect();
+        stageGesture = {
+          type: 'pinch',
+          startDist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1,
+          startScale: lb.scale,
+          startTx: lb.tx,
+          startTy: lb.ty,
+          startMidX: (pts[0].x + pts[1].x) / 2,
+          startMidY: (pts[0].y + pts[1].y) / 2,
+          cx: rect.left + rect.width / 2,
+          cy: rect.top + rect.height / 2,
+        };
+        lb.dragging = false;
+        stage.classList.remove('dragging');
+        return;
+      }
+
+      if (stagePointers.size === 1) {
+        if (lb.scale > 1.001 && ev.target === $('lbImage')) {
+          lb.dragging = true;
+          lb.dragStartX = ev.clientX - lb.tx;
+          lb.dragStartY = ev.clientY - lb.ty;
+          stage.classList.add('dragging');
+          stageGesture = { type: 'drag', id: ev.pointerId, x: ev.clientX, y: ev.clientY, time: Date.now(), moved: false };
+        } else if (lb.scale <= 1.001) {
+          stageGesture = { type: 'swipe', id: ev.pointerId, x: ev.clientX, y: ev.clientY, time: Date.now(), moved: false };
+        } else {
+          stageGesture = null;
+        }
+      }
     });
+
     stage.addEventListener('pointermove', (ev) => {
       const lb = state.lightbox;
-      if (!lb.dragging) return;
-      lb.tx = ev.clientX - lb.dragStartX;
-      lb.ty = ev.clientY - lb.dragStartY;
-      applyZoom();
+      if (!lb.open || !stagePointers.has(ev.pointerId)) return;
+      stagePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+      if (stageGesture && stageGesture.type === 'pinch' && stagePointers.size >= 2) {
+        ev.preventDefault();
+        const pts = [...stagePointers.values()];
+        const g = stageGesture;
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        let scale = Math.max(1, Math.min(8, g.startScale * (dist / g.startDist)));
+        if (scale <= 1.001) scale = 1;
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        if (scale === 1) {
+          lb.tx = 0;
+          lb.ty = 0;
+        } else {
+          // 保持双指初始中点下的画面内容跟随手指，同时支持双指平移
+          const localX = (g.startMidX - g.cx - g.startTx) / g.startScale;
+          const localY = (g.startMidY - g.cy - g.startTy) / g.startScale;
+          lb.tx = midX - g.cx - scale * localX;
+          lb.ty = midY - g.cy - scale * localY;
+        }
+        lb.scale = scale;
+        applyZoom();
+        return;
+      }
+
+      if (stageGesture && stageGesture.type === 'drag' && lb.dragging) {
+        if (Math.hypot(ev.clientX - stageGesture.x, ev.clientY - stageGesture.y) > 8) stageGesture.moved = true;
+        lb.tx = ev.clientX - lb.dragStartX;
+        lb.ty = ev.clientY - lb.dragStartY;
+        applyZoom();
+        return;
+      }
+
+      if (stageGesture && stageGesture.type === 'swipe' && ev.pointerType !== 'mouse') {
+        if (Math.hypot(ev.clientX - stageGesture.x, ev.clientY - stageGesture.y) > 10) stageGesture.moved = true;
+      }
     });
-    const endDrag = () => {
+
+    const finishPointer = (ev) => {
       const lb = state.lightbox;
-      if (!lb.dragging) return;
-      lb.dragging = false;
-      stage.classList.remove('dragging');
+      if (!stagePointers.has(ev.pointerId)) return;
+      const g = stageGesture;
+      const wasTouch = ev.pointerType !== 'mouse';
+      stagePointers.delete(ev.pointerId);
+
+      if (g && g.type === 'swipe' && ev.type === 'pointerup' && wasTouch && lb.open && lb.scale <= 1.001) {
+        const dx = ev.clientX - g.x;
+        const dy = ev.clientY - g.y;
+        const dt = Date.now() - g.time;
+        if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 700) {
+          stageGesture = null;
+          if (dx < 0) goNext(); else goPrev();
+          return;
+        }
+        // 轻点两下：放大到 2.2 倍（以点击位置为中心）或还原
+        if (!g.moved && dt < 300) {
+          const now = Date.now();
+          if (now - lastTapTs < 340 && Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 40) {
+            lastTapTs = 0;
+            stageGesture = null;
+            if (lb.scale > 1.001) {
+              resetZoom();
+            } else {
+              const rect = stage.getBoundingClientRect();
+              const cx = rect.left + rect.width / 2;
+              const cy = rect.top + rect.height / 2;
+              const target = 2.2;
+              lb.scale = target;
+              lb.tx = (ev.clientX - cx) * (1 - target);
+              lb.ty = (ev.clientY - cy) * (1 - target);
+              applyZoom();
+            }
+            return;
+          }
+          lastTapTs = now;
+          lastTapX = ev.clientX;
+          lastTapY = ev.clientY;
+        }
+      }
+
+      // 放大状态下轻点两下还原
+      if (g && g.type === 'drag' && ev.type === 'pointerup' && wasTouch && !g.moved && Date.now() - g.time < 300) {
+        const now = Date.now();
+        if (now - lastTapTs < 340 && Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 40) {
+          lastTapTs = 0;
+          stageGesture = null;
+          lb.dragging = false;
+          stage.classList.remove('dragging');
+          resetZoom();
+          return;
+        }
+        lastTapTs = now;
+        lastTapX = ev.clientX;
+        lastTapY = ev.clientY;
+      }
+
+      if (g && g.type === 'pinch') {
+        stageGesture = null;
+        if (stagePointers.size === 1) {
+          const [remainingId, pt] = [...stagePointers.entries()][0];
+          if (lb.scale > 1.001) {
+            lb.dragging = true;
+            lb.dragStartX = pt.x - lb.tx;
+            lb.dragStartY = pt.y - lb.ty;
+            stage.classList.add('dragging');
+            stageGesture = { type: 'drag', id: remainingId };
+          } else {
+            // 双指松开后剩下一指时不触发翻页，避免误切
+            stageGesture = { type: 'swipe', id: remainingId, x: pt.x, y: pt.y, time: Date.now(), moved: true };
+          }
+        } else if (stagePointers.size === 0) {
+          lb.dragging = false;
+          stage.classList.remove('dragging');
+        }
+        return;
+      }
+
+      if (stagePointers.size === 0) {
+        lb.dragging = false;
+        stage.classList.remove('dragging');
+        stageGesture = null;
+      }
     };
-    stage.addEventListener('pointerup', endDrag);
-    stage.addEventListener('pointercancel', endDrag);
-    stage.addEventListener('click', (ev) => {
-      // 点击空白处不关闭，避免拖动时误触
-      if (ev.target === stage && state.lightbox.scale <= 1.001) return;
-    });
+    stage.addEventListener('pointerup', finishPointer);
+    stage.addEventListener('pointercancel', finishPointer);
 
     document.addEventListener('keydown', (ev) => {
       if (state.settingsOpen) {
@@ -1249,7 +1419,10 @@
         return;
       }
       const lb = state.lightbox;
-      if (!lb.open) return;
+      if (!lb.open) {
+        if (ev.key === 'Escape' && $('sidebar').classList.contains('open')) closeSidebar();
+        return;
+      }
       if (ev.key === 'Escape') { ev.preventDefault(); closeLightbox(); }
       else if (ev.key === 'ArrowLeft') { ev.preventDefault(); goPrev(); }
       else if (ev.key === 'ArrowRight') { ev.preventDefault(); goNext(); }

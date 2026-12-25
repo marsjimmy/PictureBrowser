@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 
 STANDARD_EXTS = {
     "jpg", "jpeg", "jpe", "jfif",

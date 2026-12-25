@@ -52,6 +52,10 @@
   <div class="layout">
     <div id="sidebarMask" class="sidebar-mask hidden"></div>
     <aside id="sidebar" class="sidebar">
+      <div class="side-mobile-head mobile-only">
+        <span>图库</span>
+        <button id="sidebarCloseBtn" class="icon-btn" type="button" aria-label="关闭侧边栏">✕</button>
+      </div>
       <div class="side-section">
         <div class="side-head">
           <span>图库位置</span>
@@ -142,7 +146,7 @@
   <div class="lb-body">
     <button id="lbPrev" class="lb-nav prev" title="上一张 (←)" aria-label="上一张">‹</button>
     <div id="lbStage" class="lb-stage">
-      <div id="lbSpinner" class="lb-spinner hidden"><i></i><span>正在加载预览…</span></div>
+      <div id="lbSpinner" class="lb-spinner hidden"><i></i><span>正在加载图片…</span></div>
       <img id="lbImage" class="lb-image" alt="" draggable="false">
       <div id="lbError" class="lb-error hidden">
         <strong>无法显示这张图片</strong>
@@ -165,6 +169,7 @@
       <button id="zoomReset" class="zoom-reset" title="适应屏幕 (0)">适应</button>
     </div>
     <div class="lb-hint">滚轮缩放 · 放大后拖动平移 · 双击放大 · ← → 切换 · Esc 关闭</div>
+    <div class="lb-hint-mobile">双指缩放 · 双击放大 · 滑动切换</div>
   </div>
 </div>
 
