@@ -554,6 +554,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(headers.get("Accept-Ranges"), "bytes")
         self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
         self.assertIn("sandbox", headers.get("Content-Security-Policy", ""))
+        # 原图接口默认内联展示，并带原始文件名和后缀（不能保存成无后缀的 original）
+        disp = headers.get("Content-Disposition", "")
+        self.assertTrue(disp.startswith("inline;"), disp)
+        self.assertIn('filename="alpha.jpg"', disp)
+        self.assertIn("filename*=UTF-8''alpha.jpg", disp)
         # Range 206
         status, headers, part = _api_get(self.port, "/" + item["original"], headers={"Range": "bytes=10-59"})
         self.assertEqual(status, 206)
@@ -565,7 +570,19 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(full, src_bytes)
         self.assertIn("attachment", headers.get("Content-Disposition", ""))
-        self.assertIn("alpha.jpg", headers.get("Content-Disposition", ""))
+        self.assertIn('filename="alpha.jpg"', headers.get("Content-Disposition", ""))
+        self.assertIn("filename*=UTF-8''alpha.jpg", headers.get("Content-Disposition", ""))
+        # 中文文件名：ASCII 回退名保留后缀，UTF-8 文件名保留原名
+        cn_file = self.photos / "中文 图片.jpg"
+        _make_standard_image(cn_file, size=(90, 70), color=(80, 120, 160))
+        self.addCleanup(lambda: cn_file.unlink(missing_ok=True))
+        status, cn_headers, cn_body = _api_get(self.port, "/api/original?path=" + urllib.parse.quote(str(cn_file)))
+        self.assertEqual(status, 200)
+        self.assertEqual(cn_body, cn_file.read_bytes())
+        cn_disp = cn_headers.get("Content-Disposition", "")
+        self.assertTrue(cn_disp.startswith("inline;"), cn_disp)
+        self.assertIn('filename="image.jpg"', cn_disp)
+        self.assertIn("filename*=UTF-8''%E4%B8%AD%E6%96%87%20%E5%9B%BE%E7%89%87.jpg", cn_disp)
         # 越界路径 / 不存在的文件
         status, _, _ = _api_get(self.port, "/api/original?path=" + urllib.parse.quote(str(self.secret)))
         self.assertEqual(status, 403)

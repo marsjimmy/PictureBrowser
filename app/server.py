@@ -938,7 +938,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(status, payload)
 
     def _send_file(self, path: Path, content_type: str, *, cache_control: str, extra_headers: dict[str, str] | None = None,
-                   attachment_name: str | None = None) -> None:
+                   attachment_name: str | None = None, inline_name: str | None = None) -> None:
         try:
             st = path.stat()
             size = st.st_size
@@ -947,9 +947,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         headers = dict(extra_headers or {})
         headers["Accept-Ranges"] = "bytes"
-        if attachment_name is not None:
-            quoted = urllib.parse.quote(attachment_name, safe="")
-            headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quoted}"
+        disposition_name = attachment_name if attachment_name is not None else inline_name
+        if disposition_name is not None:
+            # 同时提供 ASCII 兼容名和 UTF-8 文件名：避免浏览器把 /api/original 保存成无后缀的 "original"。
+            quoted = urllib.parse.quote(disposition_name, safe="")
+            name_path = Path(disposition_name)
+            ascii_stem = name_path.stem.encode("ascii", "ignore").decode("ascii").replace('"', "").strip() or "image"
+            ascii_suffix = name_path.suffix.encode("ascii", "ignore").decode("ascii").replace('"', "")
+            ascii_name = ascii_stem + ascii_suffix
+            disposition = "attachment" if attachment_name is not None else "inline"
+            headers["Content-Disposition"] = f'{disposition}; filename="{ascii_name}"; filename*=UTF-8\'\'{quoted}'
         else:
             headers.setdefault("X-Content-Type-Options", "nosniff")
 
@@ -1160,6 +1167,7 @@ class Handler(BaseHTTPRequestHandler):
                     cache_control="private, max-age=60",
                     extra_headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"},
                     attachment_name=src.name if download else None,
+                    inline_name=src.name if not download else None,
                 )
                 return
             if path == "/api/access/check":

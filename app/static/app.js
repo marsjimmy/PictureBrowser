@@ -673,6 +673,24 @@
     $('lbImage').style.transform = '';
   }
 
+  // 浏览器可直接解码的原图格式：查看器直接加载原始文件，不做二次压缩/缩放。
+  const DIRECT_VIEW_EXTS = new Set(['jpg', 'jpeg', 'jpe', 'jfif', 'png', 'webp', 'gif', 'bmp', 'dib', 'ico', 'avif']);
+
+  function viewerSource(item, preferOriginal = true) {
+    return preferOriginal && DIRECT_VIEW_EXTS.has(item.ext) ? item.original : item.preview;
+  }
+
+  function openOriginalInNewTab(item) {
+    if (!item) return;
+    const a = document.createElement('a');
+    a.href = item.original;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
   function resetZoom() {
     state.lightbox.scale = 1;
     state.lightbox.tx = 0;
@@ -717,9 +735,10 @@
     img.removeAttribute('src');
     $('lbSpinner').classList.remove('hidden');
 
-    // GIF 保留动画直接显示原文件；其余格式显示服务端生成的高质量预览（RAW/HEIC 也无需浏览器支持）。
-    const directAnimated = item.ext === 'gif';
-    img.src = directAnimated ? item.original : item.preview;
+    // 浏览器可直接查看的格式（JPG/PNG/WebP/GIF 等）直接加载原图；RAW/HEIC/TIFF 等显示服务端高质量预览。
+    const preferOriginal = DIRECT_VIEW_EXTS.has(item.ext);
+    img.dataset.fallback = '';
+    img.src = viewerSource(item, preferOriginal);
     img.onload = () => {
       if (seq !== lb.showSeq) return;
       $('lbSpinner').classList.add('hidden');
@@ -729,6 +748,12 @@
     };
     img.onerror = () => {
       if (seq !== lb.showSeq) return;
+      if (preferOriginal && img.dataset.fallback !== '1') {
+        // 原图因体积过大或编码异常加载失败时，自动退回高质量预览。
+        img.dataset.fallback = '1';
+        img.src = item.preview;
+        return;
+      }
       $('lbSpinner').classList.add('hidden');
       img.classList.remove('ready');
       $('lbErrorText').textContent = item.kind === 'raw'
@@ -754,7 +779,7 @@
       const item = state.items[index + delta];
       if (!item) continue;
       const img = new Image();
-      img.src = item.ext === 'gif' ? item.original : item.preview;
+      img.src = viewerSource(item);
     }
   }
 
@@ -1161,10 +1186,7 @@
     $('lbNext').addEventListener('click', goNext);
     $('lbInfoBtn').addEventListener('click', toggleLightboxInfo);
     $('lbInfoClose').addEventListener('click', toggleLightboxInfo);
-    $('lbOriginalBtn').addEventListener('click', () => {
-      const item = currentItem();
-      if (item) window.open(item.original, '_blank', 'noopener');
-    });
+    $('lbOriginalBtn').addEventListener('click', () => openOriginalInNewTab(currentItem()));
     $('lbDownloadBtn').addEventListener('click', () => {
       const item = currentItem();
       if (!item) return;
@@ -1175,10 +1197,7 @@
       a.click();
       a.remove();
     });
-    $('lbFallbackBtn').addEventListener('click', () => {
-      const item = currentItem();
-      if (item) window.open(item.original, '_blank', 'noopener');
-    });
+    $('lbFallbackBtn').addEventListener('click', () => openOriginalInNewTab(currentItem()));
     $('zoomIn').addEventListener('click', () => setZoom(state.lightbox.scale * 1.25));
     $('zoomOut').addEventListener('click', () => setZoom(state.lightbox.scale / 1.25));
     $('zoomReset').addEventListener('click', resetZoom);
