@@ -31,23 +31,29 @@ jobs:
           if git diff --cached --quiet; then echo 'no source changes'; else git commit -m "feat: 1.0.6 全分辨率原图渲染，查看原图不再触发下载"; fi
           git push origin HEAD:main
 
-      - name: Download release asset robustly
+      - name: Download release asset in parallel chunks
         run: |
           URL="https://aka.doubaocdn.com/s/TFg52C44UK"
           OUT="/tmp/PictureBrowser-1.0.6.fpk"
           EXPECT=52466395
-          ok=0
-          for i in 1 2 3 4 5 6 7 8 9 10; do
-            echo "download attempt $i"
-            rm -f "$OUT"
-            if curl -fL --http1.1 --connect-timeout 30 --max-time 420 --retry 3 --retry-all-errors --retry-delay 3 -o "$OUT" "$URL"; then
-              size=$(stat -c%s "$OUT" 2>/dev/null || echo 0)
-              echo "downloaded size=$size expected=$EXPECT"
-              if [ "$size" = "$EXPECT" ]; then ok=1; break; fi
-            fi
-            sleep 5
+          PARTS=8
+          CHUNK=$(( (EXPECT + PARTS - 1) / PARTS ))
+          pids=""
+          for i in $(seq 0 $((PARTS - 1))); do
+            start=$((i * CHUNK))
+            end=$((start + CHUNK - 1))
+            if [ "$end" -ge "$EXPECT" ]; then end=$((EXPECT - 1)); fi
+            echo "part $i range $start-$end"
+            curl -fL --http1.1 --connect-timeout 30 --max-time 300 --retry 8 --retry-all-errors --retry-delay 3 --retry-max-time 900 -r "$start-$end" -o "/tmp/pb.part.$i" "$URL" &
+            pids="$pids $!"
           done
-          test "$ok" = "1"
+          fail=0
+          for pid in $pids; do wait "$pid" || fail=1; done
+          test "$fail" = "0"
+          rm -f "$OUT"
+          for i in $(seq 0 $((PARTS - 1))); do cat "/tmp/pb.part.$i" >> "$OUT"; done
+          ls -l "$OUT"
+          test "$(stat -c%s "$OUT")" = "$EXPECT"
           sha256sum "$OUT"
 
       - name: Publish release asset
