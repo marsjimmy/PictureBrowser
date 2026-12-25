@@ -1,0 +1,194 @@
+#!/bin/bash
+# 图片浏览器 · 飞牛 fnOS 生命周期脚本
+
+APP_DIR="${TRIM_APPDEST}"
+CODE_DIR="${APP_DIR}/pb"
+DATA_ROOT="${TRIM_PKGVAR}"
+LOG_FILE="${DATA_ROOT}/picturebrowser.log"
+SOCKET_PATH="${APP_DIR}/app.sock"
+TOKEN_FILE="${DATA_ROOT}/ui-token.txt"
+WEB_PID="${DATA_ROOT}/server.pid"
+GATEWAY_PID="${DATA_ROOT}/gateway.pid"
+UI_PORT="${PICTURE_BROWSER_PORT:-18766}"
+GATEWAY_PREFIX="/app/PictureBrowser"
+
+export HOME="${TRIM_PKGHOME:-${DATA_ROOT}}"
+export TMPDIR="${TRIM_PKGTMP:-${DATA_ROOT}/tmp}"
+export PYTHONUNBUFFERED=1
+PYTHON_BIN=""
+PYTHON_ABI=""
+
+mkdir -p "${DATA_ROOT}/data" "${DATA_ROOT}/cache" "${TMPDIR}"
+# 日志超过 5MB 时滚动保留一份，避免长期使用写满系统盘。
+if [ -f "$LOG_FILE" ]; then
+    _log_size="$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d '[:space:]')"
+    case "$_log_size" in
+        ''|*[!0-9]*) ;;
+        *) [ "$_log_size" -ge 5242880 ] && mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null ;;
+    esac
+fi
+touch "$LOG_FILE"
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE"
+}
+
+fail() {
+    log "$*"
+    echo "$*" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    exit 1
+}
+
+python_abi_of() {
+    "$1" -c 'import sys; print("cp%d%d" % sys.version_info[:2])' 2>/dev/null
+}
+
+python_bin() {
+    local path_node candidate abi
+    path_node="$(command -v python3 2>/dev/null || true)"
+    for candidate in ${path_node:-} /usr/bin/python3 \
+        /var/apps/python313/target/bin/python3 /var/apps/python312/target/bin/python3 \
+        /var/apps/python311/target/bin/python3 /var/apps/python310/target/bin/python3; do
+        [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+        abi="$(python_abi_of "$candidate")"
+        case "$abi" in
+            cp310|cp311|cp312|cp313)
+                if [ -d "${CODE_DIR}/pylib/${abi}" ]; then
+                    echo "$candidate"
+                    return 0
+                fi
+                ;;
+        esac
+    done
+    echo ""
+    return 1
+}
+
+prepare_env() {
+    if [ ! -d "$CODE_DIR" ] || [ ! -f "${CODE_DIR}/server.py" ]; then
+        fail "应用运行文件不完整，请重新安装。"
+    fi
+    PYTHON_BIN="$(python_bin)"
+    if [ -z "$PYTHON_BIN" ]; then
+        fail "未找到可用的 Python 3.10–3.13 运行时（当前应用内置了 3.10/3.11/3.12/3.13 的图像解码依赖）。请安装飞牛 Python 运行时后重试。"
+    fi
+    PYTHON_ABI="$(python_abi_of "$PYTHON_BIN")"
+    if [ ! -d "${CODE_DIR}/pylib/${PYTHON_ABI}" ]; then
+        fail "当前 Python（${PYTHON_ABI}）与内置依赖不匹配，请安装 Python 3.10–3.13 运行时。"
+    fi
+    if [ ! -x "${CODE_DIR}/bin/rawtool" ]; then
+        chmod +x "${CODE_DIR}/bin/rawtool" 2>/dev/null || true
+    fi
+    if [ ! -s "$TOKEN_FILE" ]; then
+        mkdir -p "$(dirname "$TOKEN_FILE")"
+        "$PYTHON_BIN" -c 'import secrets; print(secrets.token_urlsafe(32))' > "$TOKEN_FILE" 2>/dev/null \
+            || fail "无法生成网页访问密钥。"
+        chmod 600 "$TOKEN_FILE"
+    fi
+    export PYTHONPATH="${CODE_DIR}/pylib/${PYTHON_ABI}:${CODE_DIR}"
+    export PICTURE_BROWSER_DATA_DIR="${DATA_ROOT}/data"
+    export PICTURE_BROWSER_CONFIG_FILE="${DATA_ROOT}/config.json"
+    export PICTURE_BROWSER_CACHE_DIR="${DATA_ROOT}/cache"
+    export PICTURE_BROWSER_RAWTOOL="${CODE_DIR}/bin/rawtool"
+    export PICTURE_BROWSER_UI_TOKEN="$(cat "$TOKEN_FILE")"
+    export PICTURE_BROWSER_UI_PORT="$UI_PORT"
+    log "Python 运行时：${PYTHON_BIN} ($("$PYTHON_BIN" -V 2>&1))，依赖 ${PYTHON_ABI}"
+    log "数据目录：${DATA_ROOT}；环境变量授权目录：${TRIM_DATA_ACCESSIBLE_PATHS:-空}；开放API token：$([ -n "${TRIM_API_TOKEN:-}" ] && echo 已注入 || echo 未注入)"
+}
+
+check_pid() {
+    [ -f "$1" ] || return 1
+    local pid
+    pid="$(head -n 1 "$1" | tr -d '[:space:]')"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+status_app() {
+    check_pid "$WEB_PID" && check_pid "$GATEWAY_PID" && [ -S "$SOCKET_PATH" ]
+}
+
+port_available() {
+    "$PYTHON_BIN" - "$UI_PORT" <<'PY'
+import socket
+import sys
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    raise SystemExit(1)
+finally:
+    sock.close()
+PY
+}
+
+stop_app() {
+    local pidfile pid
+    for pidfile in "$WEB_PID" "$GATEWAY_PID"; do
+        if [ -f "$pidfile" ]; then
+            pid="$(head -n 1 "$pidfile" | tr -d '[:space:]')"
+            [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+        fi
+    done
+    if command -v pkill >/dev/null 2>&1 && [ -n "$CODE_DIR" ]; then
+        pkill -TERM -f "${CODE_DIR}/server.py" 2>/dev/null || true
+        pkill -TERM -f "${CODE_DIR}/gateway.py" 2>/dev/null || true
+    fi
+    sleep 1
+    for pidfile in "$WEB_PID" "$GATEWAY_PID"; do
+        if [ -f "$pidfile" ]; then
+            pid="$(head -n 1 "$pidfile" | tr -d '[:space:]')"
+            [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null || true
+        fi
+        rm -f "$pidfile"
+    done
+    rm -f "$SOCKET_PATH"
+}
+
+start_app() {
+    if status_app; then
+        return 0
+    fi
+    stop_app
+    prepare_env
+    if ! port_available; then
+        fail "启动失败：本机端口 ${UI_PORT} 已被占用。可设置环境变量 PICTURE_BROWSER_PORT 换一个端口，然后重新启动应用。"
+    fi
+    cd "$CODE_DIR" || fail "无法进入应用目录。"
+    log "启动图片服务：127.0.0.1:${UI_PORT}"
+    "$PYTHON_BIN" "${CODE_DIR}/server.py" --host 127.0.0.1 --port "$UI_PORT" >> "$LOG_FILE" 2>&1 &
+    echo $! > "$WEB_PID"
+    log "启动飞牛统一网关：${SOCKET_PATH}"
+    SOCKET_PATH="$SOCKET_PATH" GATEWAY_PREFIX="$GATEWAY_PREFIX" \
+        UPSTREAM_HOST=127.0.0.1 UPSTREAM_PORT="$UI_PORT" UI_TOKEN_FILE="$TOKEN_FILE" \
+        "$PYTHON_BIN" "${CODE_DIR}/gateway.py" >> "$LOG_FILE" 2>&1 &
+    echo $! > "$GATEWAY_PID"
+    for _ in $(seq 1 25); do
+        if status_app; then
+            log "图片浏览器启动完成。"
+            return 0
+        fi
+        sleep 1
+    done
+    log "启动失败，最近日志："
+    tail -n 30 "$LOG_FILE" >> "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    stop_app
+    exit 1
+}
+
+case "$1" in
+    start)
+        start_app
+        ;;
+    stop)
+        stop_app
+        ;;
+    status)
+        if status_app; then exit 0; fi
+        exit 3
+        ;;
+    *)
+        echo "Unknown command: $1" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+        exit 1
+        ;;
+esac

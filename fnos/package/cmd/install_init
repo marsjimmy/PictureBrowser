@@ -1,0 +1,12 @@
+#!/bin/bash
+# 安装前检查 Python 运行时；缺少时提示，但不阻止安装（可在应用中心安装 Python 运行时后再启动）。
+PYTHON="$(command -v python3 2>/dev/null || true)"
+ok=0
+if [ -n "$PYTHON" ]; then
+    version="$("$PYTHON" -c 'import sys; print("%d%02d" % sys.version_info[:2])' 2>/dev/null)"
+    case "$version" in 310|311|312|313) ok=1 ;; esac
+fi
+if [ "$ok" != "1" ] && [ ! -x /var/apps/python312/target/bin/python3 ]; then
+    echo "提示：未检测到 Python 3.10–3.13 运行时，图片浏览器启动前需要先在飞牛应用中心安装 Python 运行时。" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+fi
+exit 0

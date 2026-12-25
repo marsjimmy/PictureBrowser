@@ -1,0 +1,16 @@
+appname = PictureBrowser
+version = 1.0.2
+display_name = 图片浏览器
+changelog = 1.0.2：修复授权目录下部分子文件夹打不开的问题——兼容授权目录内可读的软链接子文件夹（如挂载/链接到其他硬盘的照片目录），不再误隐藏名称以 @ 开头的普通文件夹；遇到子文件夹缺少读取权限时给出明确原因、飞牛 ACL 修复步骤与可一键复制的 setfacl 命令；设置页新增「检查目录权限」，可扫描整个图库并列出所有应用账号读不到的子目录；1.0.1：修复飞牛系统设置中已授权目录但应用检测不到的问题——修正应用 API 权限声明，启动后可实时读取飞牛授权目录，无需重启；支持在设置里重新检测授权；自定义图库可直接填写应用有读取权限的任意 NAS 文件夹绝对路径；1.0.0：支持浏览 JPG/PNG/WebP/GIF/BMP/TIFF/HEIC/AVIF/PSD 等主流图片，以及 CR2/CR3/NEF/ARW/RAF/RW2/ORF/PEF/DNG/SRW 等主流相机 RAW；提供缩略图、原图查看、EXIF/RAW 拍摄信息、文件夹浏览、搜索、排序、透明底与 EXIF 方向处理。
+desc = 装在飞牛 NAS 上的本地图片浏览器。直接浏览 NAS 上授权的照片文件夹，支持几乎所有主流图片格式与佳能、尼康、索尼、富士、松下、奥林巴斯/OM、大疆等相机 RAW 格式，缩略图在 NAS 本地解码并缓存，原图只读打开，不上传到任何第三方。
+source = thirdparty
+platform = x86
+maintainer = 图片浏览器
+distributor = 图片浏览器
+os_min_version = 1.2.0
+desktop_uidir = ui
+desktop_applaunchname = PictureBrowser.Application
+ctl_stop = true
+service_port = 18766
+checkport = false
+disable_authorization_path = false

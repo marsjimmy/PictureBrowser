@@ -1,0 +1,18 @@
+#!/bin/bash
+# 覆盖升级前停止旧实例，保留数据目录中的配置与缩略图缓存。
+APP_DIR="${TRIM_APPDEST}"
+CODE_DIR="${APP_DIR}/pb"
+for pidfile in "${TRIM_PKGVAR}/server.pid" "${TRIM_PKGVAR}/gateway.pid"; do
+    if [ -f "$pidfile" ]; then
+        pid="$(head -n 1 "$pidfile" | tr -d '[:space:]')"
+        [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+        rm -f "$pidfile"
+    fi
+done
+if command -v pkill >/dev/null 2>&1; then
+    pkill -f "${CODE_DIR}/server.py" 2>/dev/null || true
+    pkill -f "${CODE_DIR}/gateway.py" 2>/dev/null || true
+fi
+sleep 1
+rm -f "${APP_DIR}/app.sock" 2>/dev/null || true
+exit 0

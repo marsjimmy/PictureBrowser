@@ -1,0 +1,24 @@
+# 构建产物与安装包
+dist/
+fnos/build/
+*.fpk
+
+# 预编译的第三方依赖与二进制（按 ABI 放置的 Pillow / pillow-heif、LibRaw rawtool）
+app/pylib/
+app/bin/
+
+# 运行期数据与缓存
+data/
+cache/
+*.log
+ui-token.txt
+server.pid
+gateway.pid
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 本地配置与系统文件
+config.json
+.DS_Store
