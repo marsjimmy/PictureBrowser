@@ -432,6 +432,13 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers.get("Content-Type", ""))
         self.assertIn("图片浏览器", data.decode("utf-8"))
+        # 飞牛 App 内置 WebView：按 UA 注入 fn-app 类以避让右上角原生胶囊
+        self.assertIn("FNApp", data.decode("utf-8"))
+        status, _, css = _api_get(self.port, "/static/style.css")
+        self.assertEqual(status, 200)
+        css_text = css.decode("utf-8")
+        self.assertIn(".fn-app .topbar", css_text)
+        self.assertIn(".fn-app .lb-actions", css_text)
         status, headers, data = _api_get(self.port, "/static/app.js")
         self.assertEqual(status, 200)
         self.assertIn("javascript", headers.get("Content-Type", ""))

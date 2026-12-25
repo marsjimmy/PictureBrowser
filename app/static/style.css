@@ -598,6 +598,33 @@ option { background: #151d2b; color: var(--text); }
   .settings-section .ghost-btn, .settings-section .mini-btn { min-height: 38px; }
   .path-row .p-remove { padding: 10px 8px; font-size: 13px; }
   .toast { bottom: calc(18px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 28px); font-size: 13px; }
+
+  /* 飞牛 App 内置 WebView：右上角悬浮胶囊（… / 关闭）会盖住顶部右侧控件，做整体避让 */
+  .fn-app .topbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) 96px auto;
+    grid-template-areas:
+      "menu brand . ."
+      "search search search actions";
+    align-items: center;
+  }
+  .fn-app #sidebarToggle { grid-area: menu; }
+  .fn-app .brand { grid-area: brand; }
+  .fn-app .search-box { grid-area: search; margin: 0; }
+  .fn-app .top-actions { grid-area: actions; margin-left: 0; }
+
+  /* 查看器：标题行右留空给胶囊，操作按钮移到第二行 */
+  .fn-app .lb-top { flex-wrap: wrap; row-gap: 2px; padding-bottom: 4px; }
+  .fn-app .lb-title { order: 1; flex: 1 0 100%; padding-right: 104px; }
+  .fn-app .lb-actions { order: 2; flex: 1 0 100%; justify-content: flex-end; margin-top: 16px; }
+
+  /* 侧边栏关闭按钮移到左侧，避开胶囊 */
+  .fn-app .side-mobile-head { justify-content: flex-start; gap: 8px; }
+  .fn-app #sidebarCloseBtn { order: -1; }
+
+  /* 设置抽屉：顶部右侧给胶囊留出空间 */
+  .fn-app .modal-card { max-height: 86vh; max-height: 86dvh; }
+  .fn-app .modal-head { padding-right: 104px; }
 }
 
 @media (max-width: 380px) {
