@@ -1,0 +1,27 @@
+name: Import PictureBrowser source
+
+on:
+  push:
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and extract source archive
+        run: |
+          curl -fsSL -o /tmp/pb-src.tar.gz "https://aka.doubaocdn.com/s/ARuxTU264e"
+          tar -xzf /tmp/pb-src.tar.gz -C .
+          test -f app/server.py
+          test -f LICENSE
+          rm -f .github/workflows/import-source.yml
+      - name: Commit source files
+        run: |
+          git config user.name "PictureBrowser Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: PictureBrowser 1.0.2 全部源码开源 (MIT)"
+          git push
