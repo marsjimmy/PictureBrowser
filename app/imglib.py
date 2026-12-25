@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 
 STANDARD_EXTS = {
     "jpg", "jpeg", "jpe", "jfif",
@@ -317,10 +317,32 @@ def _raw_thumb_is_full(info: dict[str, Any]) -> bool:
 
 
 def make_raw_full(src: Path, dst: Path, rawtool: str, quality: int = FULL_RENDER_QUALITY) -> tuple[int, int]:
-    """RAW 全分辨率渲染：优先提取内嵌全尺寸 JPEG，否则调用 LibRaw 全尺寸解码。"""
+    """RAW 全分辨率原图：先用 LibRaw 全尺寸 + 高质量去马赛克解码；
+    只有解码失败时才退回相机内嵌的接近全尺寸 JPEG（内嵌图压缩率通常偏高，不能当作首选原图）。"""
     info = raw_probe(rawtool, src)
     flip = int(info.get("flip") or 0)
-    # 1) 相机内嵌全尺寸 JPEG：速度快、色彩与相机直出一致，不缩放。
+    decode_error: Exception | None = None
+
+    # 1) LibRaw 全尺寸解码（half=full，rawtool 对 full 使用 DHT 高质量去马赛克）。
+    #    这是真正从传感器数据重建的原图，细节和解析力明显高于内嵌预览。
+    work = _atomic_output_path(dst.parent / ".rawfullrender.ppm")
+    try:
+        proc = _run_rawtool(rawtool, ["render", str(src), str(work), "full"], timeout=600)
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", "replace").strip() or f"rawtool exit {proc.returncode}"
+            raise RuntimeError(f"RAW 全尺寸解码失败：{detail}")
+        with Image.open(work) as im:
+            im.load()
+            return _save_full_jpeg(im, dst, FULL_RENDER_MAX_SIDE, quality)
+    except Exception as exc:
+        decode_error = exc
+    finally:
+        try:
+            work.unlink()
+        except OSError:
+            pass
+
+    # 2) 兜底：仅有相机内嵌的全尺寸 JPEG 可用时，用它避免完全无法查看原图。
     if _raw_thumb_is_full(info):
         work = _atomic_output_path(dst.parent / ".rawfull.bin")
         try:
@@ -331,7 +353,6 @@ def make_raw_full(src: Path, dst: Path, rawtool: str, quality: int = FULL_RENDER
                     im = _apply_raw_flip(im, flip)
                     return _save_full_jpeg(im, dst, FULL_RENDER_MAX_SIDE, quality)
         except Exception:
-            # 内嵌预览损坏时继续走完整 RAW 解码
             pass
         finally:
             try:
@@ -339,21 +360,7 @@ def make_raw_full(src: Path, dst: Path, rawtool: str, quality: int = FULL_RENDER
             except OSError:
                 pass
 
-    # 2) LibRaw 全尺寸解码（half=full，不再半尺寸）；耗时较长，结果会落盘缓存。
-    work = _atomic_output_path(dst.parent / ".rawfullrender.ppm")
-    try:
-        proc = _run_rawtool(rawtool, ["render", str(src), str(work), "full"], timeout=300)
-        if proc.returncode != 0:
-            detail = proc.stderr.decode("utf-8", "replace").strip() or f"rawtool exit {proc.returncode}"
-            raise RuntimeError(f"RAW 全尺寸解码失败：{detail}")
-        with Image.open(work) as im:
-            im.load()
-            return _save_full_jpeg(im, dst, FULL_RENDER_MAX_SIDE, quality)
-    finally:
-        try:
-            work.unlink()
-        except OSError:
-            pass
+    raise RuntimeError(str(decode_error) if decode_error else "RAW 全尺寸解码失败")
 
 
 def make_pillow_full(src: Path, dst: Path, quality: int = FULL_RENDER_QUALITY) -> tuple[int, int]:

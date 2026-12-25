@@ -3,7 +3,7 @@
 //   rawtool probe <input>                 输出 JSON 元数据（含内嵌缩略图信息）
 //   rawtool thumb <input> <output>        提取内嵌缩略图（JPEG 或 PPM）
 //   rawtool render <input> <output.ppm> [half|full]
-//                                         解码 RAW 并写入二进制 PPM（P6）
+//                                         解码 RAW 并写入二进制 PPM（P6）；full 使用 DHT 高质量去马赛克
 // 退出码: 0 成功，2 打开失败，3 缩略图失败，4 解码失败，5 参数/IO 错误
 
 #include <libraw/libraw.h>
@@ -148,7 +148,9 @@ static int do_render(const char *input, const char *output, int half_size) {
     p.output_color = 1;      // sRGB
     p.output_bps = 8;
     p.half_size = half_size ? 1 : 0;
-    p.user_qual = 0;         // 线性插值，速度优先；预览足够观看
+    // 预览可以用线性插值求快；全分辨率原图必须用高质量去马赛克，否则细节发糊。
+    // 11 = DHT（高质量、较慢），X-Trans 传感器自动走 3-pass 高质量插值。
+    p.user_qual = half_size ? 0 : 11;
     p.no_auto_bright = 0;
     p.auto_bright_thr = 0.01f;
     p.output_tiff = 0;

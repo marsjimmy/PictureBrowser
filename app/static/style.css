@@ -315,7 +315,6 @@ option { background: #151d2b; color: var(--text); }
   opacity: 0;
   transition: opacity .2s ease;
   transform-origin: center center;
-  will-change: transform;
   user-select: none;
   -webkit-user-drag: none;
   border-radius: 4px;

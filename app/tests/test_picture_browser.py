@@ -265,8 +265,8 @@ class ImglibTests(unittest.TestCase):
             "width": 6048, "height": 4024,
         }))
 
-    def test_raw_full_render_bench(self):
-        """用模拟 rawtool 验证：全尺寸内嵌 JPEG 优先直接使用，小内嵌图回退 LibRaw full 解码。"""
+    def test_raw_full_render_prefers_raw_decode(self):
+        """全分辨率原图优先走 LibRaw full 高质量解码，而不是直接拿内嵌 JPEG。"""
         from PIL import Image
         fake_dir = self.tmp / "fake_raw"
         fake_dir.mkdir(exist_ok=True)
@@ -279,15 +279,18 @@ from pathlib import Path
 base = Path(__file__).resolve().parent
 Path(base / "calls.log").open("a").write(" ".join(sys.argv[1:]) + "\\n")
 cmd = sys.argv[1]
+src = Path(sys.argv[2])
 if cmd == "probe":
-    src = Path(sys.argv[2])
-    full = "fullcase" in src.name
+    full = "fullcase" in src.name or "failrender" in src.name
     tw, th = (300, 200) if full else (100, 60)
     print(json.dumps({{"ok": True, "flip": 0, "width": 300, "height": 200, "thumb_ok": True,
                       "thumb_format": "jpeg", "thumb_width": tw, "thumb_height": th}}))
 elif cmd == "thumb":
     shutil.copyfile(str(base / "embedded.jpg"), sys.argv[3])
 elif cmd == "render":
+    if "failrender" in src.name:
+        sys.stderr.write("raw unpack failed")
+        sys.exit(4)
     w, h = (300, 200)
     Path(sys.argv[3]).write_bytes(b"P6\\n%d %d\\n255\\n" % (w, h) + bytes([30, 120, 210]) * (w * h))
 """, encoding="utf-8")
@@ -299,9 +302,9 @@ elif cmd == "render":
         w1, h1 = self.imglib.generate_full_render(src_full, dst1, str(tool))
         self.assertEqual((w1, h1), (300, 200))
         calls1 = log.read_text(encoding="utf-8")
-        self.assertIn("probe", calls1)
-        self.assertIn("thumb", calls1)
-        self.assertNotIn("render", calls1)
+        self.assertIn("render", calls1)
+        self.assertIn("full", calls1)
+        self.assertNotIn("thumb", calls1)
         with Image.open(dst1) as im:
             self.assertEqual(im.size, (300, 200))
 
@@ -314,6 +317,18 @@ elif cmd == "render":
         self.assertIn("full", calls2)
         with Image.open(dst2) as im:
             self.assertEqual(im.format, "JPEG")
+            self.assertEqual(im.size, (300, 200))
+
+        # RAW 解码失败时，才退回内嵌全尺寸 JPEG 兜底
+        log.write_text("", encoding="utf-8")
+        src_fail = fake_dir / "failrender.nef"; src_fail.write_bytes(b"fake raw")
+        dst3 = fake_dir / "fallback.jpg"
+        w3, h3 = self.imglib.generate_full_render(src_fail, dst3, str(tool))
+        self.assertEqual((w3, h3), (300, 200))
+        calls3 = log.read_text(encoding="utf-8")
+        self.assertIn("render", calls3)
+        self.assertIn("thumb", calls3)
+        with Image.open(dst3) as im:
             self.assertEqual(im.size, (300, 200))
 
     def test_format_helpers(self):
